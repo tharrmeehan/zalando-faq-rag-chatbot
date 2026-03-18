@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 import openai
 import streamlit as st
@@ -9,9 +10,50 @@ from vectorstore import get_retriever, load_vectorstore
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-st.set_page_config(page_title="Zalando FAQ Chatbot", page_icon="🛍️")
-st.title("Zalando FAQ Chatbot")
-st.caption("Ask me anything about Zalando — shipping, returns, payments, sizing, and more.")
+LOGO_PATH = Path(__file__).parent / "figures" / "Zalando_201x_logo.svg.png"
+
+st.set_page_config(page_title="Zalando FAQ Chatbot", page_icon="🟠")
+
+# Zalando brand styling
+st.markdown(
+    """
+    <style>
+    /* Zalando orange accent on chat input focus */
+    .stChatInput textarea:focus {
+        border-color: #FF6900 !important;
+        box-shadow: 0 0 0 1px #FF6900 !important;
+    }
+
+    /* Orange expander header */
+    details summary span {
+        color: #FF6900 !important;
+    }
+
+    /* Accent links in orange */
+    a {
+        color: #FF6900 !important;
+    }
+
+    /* Thin orange divider under the header block */
+    .zalando-header-divider {
+        border: none;
+        border-top: 3px solid #FF6900;
+        margin: 0.25rem 0 1.25rem 0;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# Header: logo + title
+col_logo, col_title = st.columns([1, 4], vertical_alignment="center")
+with col_logo:
+    st.image(str(LOGO_PATH), width=110)
+with col_title:
+    st.markdown("## FAQ Chatbot")
+    st.caption("Ask me anything about Zalando — shipping, returns, payments, sizing, and more.")
+
+st.markdown('<hr class="zalando-header-divider">', unsafe_allow_html=True)
 
 
 @st.cache_resource(show_spinner="Loading knowledge base...")
