@@ -35,6 +35,13 @@ def create_vectorstore(docs: list[Document]) -> VectorStore:
     Returns:
         The created VectorStore instance.
     """
+    persist_path = Path(CHROMA_PERSIST_DIR)
+    if persist_path.exists() and any(persist_path.iterdir()):
+        logger.warning(
+            "Vector store already exists at '%s'. Delete it first to avoid duplicates.",
+            CHROMA_PERSIST_DIR,
+        )
+
     embeddings = _get_embeddings()
     if USE_CHROMA:
         vs = Chroma.from_documents(
