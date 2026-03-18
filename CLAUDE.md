@@ -33,7 +33,7 @@ Data flow: `ingestion.py` → `vectorstore.py` → `chain.py` → `app.py`
 - **`config.py`** — Single source of truth for all constants and env vars. Raises `ValueError` at import if `OPENAI_API_KEY` is missing.
 - **`ingestion.py`** — Stateless functions for loading PDFs/URLs and chunking with `RecursiveCharacterTextSplitter`. Run once to populate `chroma_db/`.
 - **`vectorstore.py`** — Creates/loads a ChromaDB vector store with `text-embedding-3-small` embeddings. Falls back to FAISS if ChromaDB import fails. `load_vectorstore()` raises `FileNotFoundError` if `chroma_db/` is missing/empty.
-- **`chain.py`** — Assembles the LCEL RAG chain: retriever → prompt → `gpt-4o`. The prompt instructs the model to answer only from retrieved context or say "I don't have that information in the FAQ."
+- **`chain.py`** — Assembles the LCEL RAG chain: retriever → prompt → `gpt-3.5-turbo`. The prompt instructs the model to answer only from retrieved context or say "I don't have that information in the FAQ."
 - **`app.py`** — Streamlit entry point. Loads vectorstore and chain via `@st.cache_resource` on first run. Maintains chat history in `st.session_state`. Shows source document metadata (file + page) under each answer.
 
 ## Key Conventions
@@ -47,7 +47,7 @@ Data flow: `ingestion.py` → `vectorstore.py` → `chain.py` → `app.py`
 
 | Component | Technology |
 |---|---|
-| LLM | `gpt-4o` via `langchain_openai.ChatOpenAI` |
+| LLM | `gpt-3.5-turbo` via `langchain_openai.ChatOpenAI` |
 | Embeddings | `text-embedding-3-small` via `langchain_openai.OpenAIEmbeddings` |
 | Vector DB | ChromaDB (persisted to `chroma_db/`), FAISS fallback |
 | Framework | LangChain (LCEL) |
