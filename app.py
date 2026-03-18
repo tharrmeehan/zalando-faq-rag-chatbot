@@ -1,0 +1,95 @@
+import logging
+
+import openai
+import streamlit as st
+
+from chain import build_rag_chain
+from vectorstore import get_retriever, load_vectorstore
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+st.set_page_config(page_title="Zalando FAQ Chatbot", page_icon="🛍️")
+st.title("Zalando FAQ Chatbot")
+st.caption("Ask me anything about Zalando — shipping, returns, payments, sizing, and more.")
+
+
+@st.cache_resource(show_spinner="Loading knowledge base...")
+def load_chain():
+    """Load the vector store and build the RAG chain once at startup.
+
+    Returns:
+        The assembled LCEL RAG chain.
+    """
+    vectorstore = load_vectorstore()
+    retriever = get_retriever(vectorstore)
+    return build_rag_chain(retriever)
+
+
+def display_sources(sources: list) -> None:
+    """Render retrieved source documents in a collapsible expander.
+
+    Args:
+        sources: List of Document objects with metadata.
+    """
+    if not sources:
+        return
+    with st.expander("Sources"):
+        seen = set()
+        for doc in sources:
+            source = doc.metadata.get("source", "Unknown")
+            page = doc.metadata.get("page", "?")
+            key = (source, page)
+            if key not in seen:
+                seen.add(key)
+                st.caption(f"📄 {source} — page {page}")
+
+
+# Initialise chat history
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+# Replay chat history on rerender
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+        if message["role"] == "assistant" and message.get("sources"):
+            display_sources(message["sources"])
+
+# Handle new user input
+if user_input := st.chat_input("Ask a question about Zalando..."):
+    # Display and store user message
+    st.session_state.messages.append({"role": "user", "content": user_input})
+    with st.chat_message("user"):
+        st.markdown(user_input)
+
+    # Generate and display assistant response
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking..."):
+            try:
+                chain = load_chain()
+                result = chain.invoke({"question": user_input})
+                answer = result["answer"]
+                sources = result["sources"]
+            except openai.AuthenticationError:
+                answer = "Please check your OPENAI_API_KEY in the .env file."
+                sources = []
+                logger.error("OpenAI AuthenticationError")
+                st.error(answer)
+            except openai.RateLimitError:
+                answer = "Rate limit reached. Please wait a moment and try again."
+                sources = []
+                logger.error("OpenAI RateLimitError")
+                st.error(answer)
+            except openai.APIError as exc:
+                answer = f"An API error occurred: {exc}"
+                sources = []
+                logger.error("OpenAI APIError: %s", exc)
+                st.error(answer)
+            else:
+                st.markdown(answer)
+                display_sources(sources)
+
+    st.session_state.messages.append(
+        {"role": "assistant", "content": answer, "sources": sources}
+    )
