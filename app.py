@@ -63,7 +63,11 @@ def load_chain():
     Returns:
         The assembled LCEL RAG chain.
     """
-    vectorstore = load_vectorstore()
+    try:
+        vectorstore = load_vectorstore()
+    except FileNotFoundError:
+        st.error("Vector store not found. Run `python ingestion.py` first to build it.")
+        st.stop()
     retriever = get_retriever(vectorstore)
     return build_rag_chain(retriever)
 

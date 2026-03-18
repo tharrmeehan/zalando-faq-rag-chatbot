@@ -3,7 +3,7 @@ from operator import itemgetter
 
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.retrievers import BaseRetriever
-from langchain_core.runnables import RunnableLambda, RunnableParallel
+from langchain_core.runnables import RunnableLambda, RunnableParallel, RunnableSequence
 from langchain_core.output_parsers import StrOutputParser
 from langchain_openai import ChatOpenAI
 
@@ -42,7 +42,7 @@ def _format_context(inputs: dict) -> dict:
     }
 
 
-def build_rag_chain(retriever: BaseRetriever):
+def build_rag_chain(retriever: BaseRetriever) -> RunnableSequence:
     """Assemble the LCEL RAG chain.
 
     Chain input: {"question": str}
