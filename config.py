@@ -16,7 +16,7 @@ if not OPENAI_API_KEY:
     )
 
 EMBEDDING_MODEL: str = "text-embedding-3-small"
-LLM_MODEL: str = "gpt-4o"
+LLM_MODEL: str = "gpt-3.5-turbo"
 CHROMA_PERSIST_DIR: str = str(Path(__file__).parent / "chroma_db")
 CHUNK_SIZE: int = 1000
 CHUNK_OVERLAP: int = 200
