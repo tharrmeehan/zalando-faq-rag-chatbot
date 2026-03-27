@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 from chain import build_rag_chain
 from config import CHUNK_OVERLAP, CHUNK_SIZE, EMBEDDING_MODEL, LLM_MODEL, RETRIEVER_K
-from evaluation import collect_results, score_results
+from evaluation import score_results
 from ingestion import chunk_documents, load_all_pdfs
 from vectorstore import get_retriever, load_vectorstore
 
