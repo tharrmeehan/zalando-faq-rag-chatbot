@@ -68,3 +68,15 @@ def test_collect_results_empty_sources_gives_empty_contexts():
     chain = _make_chain("I don't have that information in the FAQ.", [])
     sample = collect_results(["Random question"], chain)[0]
     assert sample["retrieved_contexts"] == []
+
+
+def test_collect_results_calls_on_progress_callback():
+    """on_progress is called once per question with (completed, total)."""
+    chain = MagicMock()
+    chain.invoke.side_effect = [
+        {"answer": "A1", "sources": [Document(page_content="ctx1")]},
+        {"answer": "A2", "sources": [Document(page_content="ctx2")]},
+    ]
+    calls = []
+    collect_results(["Q1", "Q2"], chain, on_progress=lambda c, t: calls.append((c, t)))
+    assert calls == [(1, 2), (2, 2)]

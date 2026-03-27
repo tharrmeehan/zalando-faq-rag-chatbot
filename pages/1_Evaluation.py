@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 from chain import build_rag_chain
 from config import CHUNK_OVERLAP, CHUNK_SIZE, EMBEDDING_MODEL, LLM_MODEL, RETRIEVER_K
-from evaluation import score_results
+from evaluation import collect_results, score_results
 from ingestion import chunk_documents, load_all_pdfs
 from vectorstore import get_retriever, load_vectorstore
 
@@ -127,24 +127,15 @@ if run_button:
         st.stop()
 
     progress = st.progress(0, text="Running evaluation...")
-    samples = []
+
+    def _on_progress(completed: int, total: int) -> None:
+        progress.progress(
+            completed / total,
+            text=f"Evaluated {completed}/{total} questions...",
+        )
 
     try:
-        for i, question in enumerate(questions):
-            result = chain.invoke({"question": question})
-            samples.append(
-                {
-                    "user_input": question,
-                    "response": result["answer"],
-                    "retrieved_contexts": [
-                        doc.page_content for doc in result["sources"]
-                    ],
-                }
-            )
-            progress.progress(
-                (i + 1) / len(questions),
-                text=f"Evaluated {i + 1}/{len(questions)} questions...",
-            )
+        samples = collect_results(questions, chain, on_progress=_on_progress)
     except openai.AuthenticationError:
         st.error("Invalid OpenAI API key. Check your .env file.")
         st.stop()
