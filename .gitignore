@@ -7,3 +7,4 @@ chroma_db/
 data/*.pdf
 input_files/
 docs/superpowers/
+CLAUDE.md

@@ -20,4 +20,4 @@ LLM_MODEL: str = "gpt-3.5-turbo"
 CHROMA_PERSIST_DIR: str = str(Path(__file__).parent / "chroma_db")
 CHUNK_SIZE: int = 1000
 CHUNK_OVERLAP: int = 200
-RETRIEVER_K: int = 5
+RETRIEVER_K: int = 8

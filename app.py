@@ -3,8 +3,18 @@ from pathlib import Path
 
 import openai
 import streamlit as st
+from langchain_classic.retrievers import (
+    ContextualCompressionRetriever,
+    EnsembleRetriever,
+)
+from langchain_classic.retrievers.document_compressors import EmbeddingsFilter
+from langchain_classic.retrievers.multi_query import MultiQueryRetriever
+from langchain_community.retrievers.bm25 import BM25Retriever
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 from chain import build_rag_chain
+from config import CHUNK_OVERLAP, CHUNK_SIZE, EMBEDDING_MODEL, LLM_MODEL, RETRIEVER_K
+from ingestion import chunk_documents, load_all_pdfs
 from vectorstore import get_retriever, load_vectorstore
 
 logging.basicConfig(level=logging.INFO)
@@ -51,7 +61,9 @@ with col_logo:
     st.image(str(LOGO_PATH), width=110)
 with col_title:
     st.markdown("## FAQ Chatbot")
-    st.caption("Ask me anything about Zalando — shipping, returns, payments, sizing, and more.")
+    st.caption(
+        "Ask me anything about Zalando — shipping, returns, payments, sizing, and more."
+    )
 
 st.markdown('<hr class="zalando-header-divider">', unsafe_allow_html=True)
 
@@ -68,7 +80,45 @@ def load_chain():
     except FileNotFoundError:
         st.error("Vector store not found. Run `python ingestion.py` first to build it.")
         st.stop()
-    retriever = get_retriever(vectorstore)
+
+    # Load the same chunks used during ingestion to build the BM25 keyword index
+    data_dir = str(Path(__file__).parent / "data")
+    try:
+        raw_docs = load_all_pdfs(data_dir)
+    except FileNotFoundError:
+        st.error(
+            "PDF files not found. Run `python convert.py` then `python ingestion.py` first."
+        )
+        st.stop()
+    chunks = chunk_documents(raw_docs, CHUNK_SIZE, CHUNK_OVERLAP)
+
+    # Semantic retriever (ChromaDB dense search)
+    semantic_retriever = get_retriever(vectorstore, k=RETRIEVER_K)
+
+    # Keyword retriever (BM25 term-frequency search)
+    bm25_retriever = BM25Retriever.from_documents(chunks, k=RETRIEVER_K)
+
+    # Ensemble: 50% semantic + 50% BM25, merged via Reciprocal Rank Fusion
+    ensemble_retriever = EnsembleRetriever(
+        retrievers=[semantic_retriever, bm25_retriever],
+        weights=[0.5, 0.5],
+    )
+
+    # MultiQueryRetriever generates rephrased queries to improve recall further
+    llm = ChatOpenAI(model=LLM_MODEL, temperature=0)
+    multi_query_retriever = MultiQueryRetriever.from_llm(
+        retriever=ensemble_retriever, llm=llm
+    )
+
+    # Filter out candidates with low semantic similarity to the original query
+    embeddings_filter = EmbeddingsFilter(
+        embeddings=OpenAIEmbeddings(model=EMBEDDING_MODEL),
+        similarity_threshold=0.50,
+    )
+    retriever = ContextualCompressionRetriever(
+        base_compressor=embeddings_filter,
+        base_retriever=multi_query_retriever,
+    )
     return build_rag_chain(retriever)
 
 

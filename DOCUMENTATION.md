@@ -12,10 +12,12 @@ A Retrieval-Augmented Generation (RAG) chatbot that answers customer questions u
 - [Project Structure](#project-structure)
 - [Setup](#setup)
 - [Usage](#usage)
+- [Evaluation](#evaluation)
 - [Module Reference](#module-reference)
 - [Configuration](#configuration)
 - [Testing](#testing)
 - [Design Decisions](#design-decisions)
+- [Problems & Fixes](#problems--fixes)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -24,11 +26,12 @@ A Retrieval-Augmented Generation (RAG) chatbot that answers customer questions u
 
 This project implements a domain-specific chatbot grounded in Zalando FAQ documents. Rather than relying on the LLM's general knowledge, every answer is derived from retrieved document chunks — if the answer isn't in the FAQ, the bot says so explicitly.
 
-The pipeline has three distinct phases:
+The pipeline has four distinct phases:
 
 1. **Conversion** — `.docx` source files are converted to PDFs (`convert.py`)
 2. **Ingestion** — PDFs are chunked and embedded into a local ChromaDB vector store (`ingestion.py`)
 3. **Serving** — A Streamlit app loads the vector store at startup and answers questions in real time (`app.py`)
+4. **Evaluation** — A separate Streamlit page scores the pipeline using RAGAS Faithfulness and Answer Relevancy metrics (`pages/1_Evaluation.py`, `evaluation.py`)
 
 ---
 
@@ -46,19 +49,28 @@ Chunked Documents
         ▼  vectorstore.py (OpenAIEmbeddings → ChromaDB)
 chroma_db/  ◄── persisted to disk
         │
-        ▼  app.py (Streamlit) ──► vectorstore.py (load + retrieve)
-                                        │
-                                        ▼  chain.py (LCEL)
-                              RunnableParallel (retrieve docs)
-                                        │
-                              RunnableLambda (format context)
-                                        │
-                              RunnableParallel (LLM + sources)
-                                        │
-                              {"answer": str, "sources": list[Document]}
-                                        │
-                                        ▼
-                              Streamlit chat UI
+        ▼  app.py (Streamlit)
+                │
+                ├─► vectorstore.py → ChromaDB retriever (semantic, k=8)
+                ├─► ingestion.py   → BM25 retriever (keyword, k=8)
+                │
+                ▼  EnsembleRetriever (50% semantic + 50% BM25, RRF merge)
+                │
+                ▼  MultiQueryRetriever (generates ~3 rephrased queries via GPT)
+                │
+                ▼  ContextualCompressionRetriever + EmbeddingsFilter (similarity ≥ 0.50)
+                │
+                ▼  chain.py (LCEL)
+          RunnableParallel (retrieve docs)
+                │
+          RunnableLambda (format context)
+                │
+          RunnableParallel (LLM + sources)
+                │
+          {"answer": str, "sources": list[Document]}
+                │
+                ▼
+          Streamlit chat UI
 ```
 
 ### LCEL Chain Detail
@@ -84,10 +96,16 @@ The chain returns both the generated answer and the source documents in a single
 | Embeddings | OpenAI text-embedding-3-small | via `langchain-openai` |
 | Vector store | ChromaDB (local persistence) | 1.5.5 |
 | RAG framework | LangChain (LCEL) | 1.2.12 |
+| Semantic retriever | ChromaDB `as_retriever` | — |
+| Keyword retriever | BM25 (`langchain-community`) | — |
+| Retrieval fusion | `EnsembleRetriever` (`langchain-classic`) | — |
+| Query expansion | `MultiQueryRetriever` (`langchain-classic`) | — |
+| Relevance filtering | `ContextualCompressionRetriever` + `EmbeddingsFilter` (`langchain-classic`) | — |
 | Frontend | Streamlit | 1.55.0 |
 | PDF loading | pypdf + langchain-community | 6.9.1 |
 | DOCX conversion | docx2pdf | 0.1.8 |
 | Config | python-dotenv | 1.2.2 |
+| Evaluation framework | RAGAS (`ragas.metrics.collections`) | 0.4.3 |
 | Testing | pytest | 9.0.2 |
 
 > **Fallback:** If ChromaDB is unavailable, `vectorstore.py` automatically falls back to FAISS (in-memory + local save).
@@ -98,10 +116,11 @@ The chain returns both the generated answer and the source documents in a single
 
 ```
 rag_project/
-├── app.py               # Streamlit UI — entry point
+├── app.py               # Streamlit UI — chat entry point
 ├── chain.py             # LCEL RAG chain assembly
 ├── config.py            # Constants and environment variable loading
 ├── convert.py           # Standalone script: .docx → PDF
+├── evaluation.py        # Pure evaluation helpers: collect_results, score_results
 ├── ingestion.py         # PDF loading and text chunking
 ├── vectorstore.py       # ChromaDB create/load/retrieve
 ├── requirements.txt     # Pinned dependencies
@@ -112,7 +131,10 @@ rag_project/
 ├── input_files/         # Source .docx FAQ files (6 files)
 ├── data/                # Output PDFs from convert.py
 ├── chroma_db/           # Auto-generated ChromaDB store (gitignored)
+├── pages/
+│   └── 1_Evaluation.py  # Streamlit evaluation page (RAGAS metrics)
 └── tests/
+    ├── test_evaluation.py
     ├── test_ingestion.py
     └── test_vectorstore.py
 ```
@@ -202,6 +224,34 @@ Once the app is running:
 
 ---
 
+## Evaluation
+
+The **Evaluation** page is accessible from the Streamlit sidebar when the app is running. It scores the full RAG pipeline using two reference-free RAGAS metrics — no ground truth answers are required.
+
+### How to use
+
+1. Navigate to **Evaluation** in the sidebar
+2. Enter one question per line in the text area (5 example FAQ questions are pre-loaded)
+3. Click **Run Evaluation**
+4. Watch the progress bar advance as each question is answered by the chain
+5. Review the summary metric cards and the per-question score table
+
+### Metrics
+
+| Metric | What it measures | Range |
+|---|---|---|
+| **Faithfulness** | Are all claims in the answer supported by the retrieved context? Catches hallucination. | 0–1 |
+| **Answer Relevancy** | Does the answer actually address the question asked? Catches vague or off-topic responses. | 0–1 |
+
+Higher is better for both. Scores are computed by RAGAS using GPT as an internal judge — each evaluation run consumes additional OpenAI API tokens.
+
+### Interpreting results
+
+- **Faithfulness < 0.7** — the LLM is making claims not found in the retrieved chunks; consider tightening the system prompt or raising `similarity_threshold`
+- **Answer Relevancy < 0.7** — answers are drifting off-topic; check that the retriever is returning relevant chunks for the questions tested
+
+---
+
 ## Module Reference
 
 ### `config.py`
@@ -216,7 +266,7 @@ Single source of truth for all configuration. Loaded at import time by every oth
 | `CHROMA_PERSIST_DIR` | `chroma_db/` | Local ChromaDB storage directory |
 | `CHUNK_SIZE` | `1000` | Maximum characters per document chunk |
 | `CHUNK_OVERLAP` | `200` | Character overlap between consecutive chunks |
-| `RETRIEVER_K` | `5` | Number of chunks retrieved per query |
+| `RETRIEVER_K` | `8` | Chunks fetched per query by each retriever (semantic and BM25) |
 
 ---
 
@@ -254,7 +304,7 @@ Manages ChromaDB persistence with a FAISS fallback.
 |---|---|
 | `create_vectorstore(docs)` | Embeds documents and persists to `chroma_db/` |
 | `load_vectorstore()` | Loads the persisted store; raises `FileNotFoundError` if `chroma_db/` is missing or empty |
-| `get_retriever(vectorstore, k)` | Returns a retriever configured to fetch the top-`k` chunks (default: `RETRIEVER_K = 5`) |
+| `get_retriever(vectorstore, k)` | Returns a retriever configured to fetch the top-`k` chunks (default: `RETRIEVER_K = 8`) |
 
 ---
 
@@ -271,11 +321,36 @@ The system prompt instructs GPT-3.5-turbo to answer only from the provided conte
 
 ---
 
+### `evaluation.py`
+
+Pure evaluation helpers — no Streamlit dependency, fully unit-tested.
+
+| Function | Description |
+|---|---|
+| `collect_results(questions, chain, on_progress?)` | Invokes the chain for each question; returns a list of RAGAS-formatted sample dicts (`user_input`, `response`, `retrieved_contexts`). Accepts an optional `on_progress(completed, total)` callback for progress reporting. |
+| `score_results(samples)` | Builds a `EvaluationDataset` and runs RAGAS `Faithfulness` + `AnswerRelevancy`; returns a pandas DataFrame with one row per question. RAGAS imports are lazy (inside this function) so the module can be imported without `ragas` installed. |
+
+---
+
+### `pages/1_Evaluation.py`
+
+Streamlit evaluation page — appears automatically in the sidebar as **Evaluation**.
+
+- Defines its own `@st.cache_resource` `load_chain()` (identical pipeline to `app.py`) so it does not import `app.py`'s top-level rendering code
+- Text area pre-populated with 5 representative FAQ questions; user can edit freely
+- Calls `collect_results(questions, chain, on_progress=...)` with a Streamlit progress bar callback, then `score_results(samples)` for RAGAS scoring
+- Displays two `st.metric` summary cards (average Faithfulness and average Answer Relevancy) and a per-question `st.dataframe`
+- Catches `openai.AuthenticationError`, `openai.RateLimitError`, `openai.APIError`, and RAGAS scoring errors via `st.error()` — never crashes
+
+---
+
 ### `app.py`
 
-Streamlit entry point.
+Streamlit entry point (chat page).
 
 - Loads the vector store and chain once via `@st.cache_resource` (cached across reruns)
+- At startup, re-loads and re-chunks the PDFs to build an in-memory BM25 index alongside the ChromaDB semantic index
+- Assembles an `EnsembleRetriever` (50 % semantic + 50 % BM25), wraps it in a `MultiQueryRetriever` for query expansion, and applies a `ContextualCompressionRetriever` with `EmbeddingsFilter` (cosine similarity ≥ 0.50) to discard loosely related candidates before they reach the LLM
 - Maintains full chat history in `st.session_state`
 - Displays source document citations (filename + page) in a collapsible expander under each answer
 - Catches `openai.AuthenticationError`, `openai.RateLimitError`, and `openai.APIError` — surfaces user-friendly messages via `st.error()`, the app never crashes
@@ -293,6 +368,7 @@ All tunable parameters live in `config.py`. To change them, edit that file — n
 | Retrieve more or fewer chunks | `RETRIEVER_K` |
 | Adjust chunk granularity | `CHUNK_SIZE`, `CHUNK_OVERLAP` |
 | Move the vector store | `CHROMA_PERSIST_DIR` |
+| Tune source relevance filtering | `similarity_threshold` in `app.py` `load_chain()` (range 0–1; higher = stricter) |
 
 After changing `CHUNK_SIZE`, `CHUNK_OVERLAP`, or `EMBEDDING_MODEL`, delete `chroma_db/` and re-run `python ingestion.py` to rebuild the index.
 
@@ -300,14 +376,14 @@ After changing `CHUNK_SIZE`, `CHUNK_OVERLAP`, or `EMBEDDING_MODEL`, delete `chro
 
 ## Testing
 
-Tests cover the pure-function behaviour in `ingestion.py` and the error-path behaviour in `vectorstore.py`. They run without a real API key.
+Tests cover the pure-function behaviour in `ingestion.py`, the error-path behaviour in `vectorstore.py`, and the data-collection logic in `evaluation.py`. They run without a real API key — RAGAS scoring (`score_results`) is not unit-tested as it requires live OpenAI calls.
 
 ```bash
 # Run all tests
 OPENAI_API_KEY=test pytest tests/ -v
 
 # Run a specific file
-OPENAI_API_KEY=test pytest tests/test_ingestion.py -v
+OPENAI_API_KEY=test pytest tests/test_evaluation.py -v
 ```
 
 | Test | Module | What it verifies |
@@ -320,6 +396,13 @@ OPENAI_API_KEY=test pytest tests/test_ingestion.py -v
 | `test_load_vectorstore_raises_if_dir_missing` | vectorstore | `FileNotFoundError` if `chroma_db/` absent |
 | `test_load_vectorstore_raises_if_dir_empty` | vectorstore | `FileNotFoundError` if `chroma_db/` empty |
 | `test_get_retriever_uses_k_parameter` | vectorstore | `k` parameter is passed through correctly |
+| `test_collect_results_returns_one_sample_per_question` | evaluation | One sample dict produced per question |
+| `test_collect_results_sample_has_required_ragas_keys` | evaluation | Each sample has `user_input`, `response`, `retrieved_contexts` |
+| `test_collect_results_maps_question_and_answer` | evaluation | `user_input` and `response` values are correct |
+| `test_collect_results_extracts_page_content_as_contexts` | evaluation | `retrieved_contexts` contains `page_content` strings |
+| `test_collect_results_handles_multiple_questions` | evaluation | All questions processed in order |
+| `test_collect_results_empty_sources_gives_empty_contexts` | evaluation | Empty sources list yields empty `retrieved_contexts` |
+| `test_collect_results_calls_on_progress_callback` | evaluation | `on_progress(completed, total)` called once per question |
 
 > The `OPENAI_API_KEY=test` prefix is required because `vectorstore.py` imports `config` at module level. The tests themselves never call the OpenAI API.
 
@@ -339,6 +422,70 @@ ChromaDB provides persistent, file-based storage that survives restarts. FAISS i
 **Why `gpt-3.5-turbo` instead of `gpt-4o`?**
 GPT-3.5-turbo is significantly cheaper and faster for FAQ-style retrieval tasks where the context is already tightly constrained by the retriever. The quality difference is minimal when the model is only asked to summarise retrieved passages.
 
+**Why hybrid BM25 + semantic retrieval?**
+Dense semantic search alone struggles when users phrase questions differently from the FAQ headings. BM25 term-frequency search compensates by rewarding exact keyword matches. Combining both with Reciprocal Rank Fusion (equal 50/50 weight) ensures neither exact-phrasing nor paraphrasing users are disadvantaged. The BM25 index is built in memory at startup from the same chunks used during ingestion — no extra storage required.
+
+**Why `MultiQueryRetriever` on top of `EnsembleRetriever`?**
+The ensemble handles keyword vs. semantic variation for a single query phrasing. `MultiQueryRetriever` adds orthogonal value by generating alternative phrasings of the question (e.g. "how can I pay?" → "What payment methods are available?") and merging retrieval results across all phrasings. Together they cover both lexical and semantic variation.
+
+**Why `ContextualCompressionRetriever` with `EmbeddingsFilter`?**
+`MultiQueryRetriever` generates multiple queries and accumulates candidates from each run, which increases recall but also brings in loosely related documents. These appear as irrelevant source citations in the UI and add noise to the context. `EmbeddingsFilter` scores every candidate by cosine similarity to the original query and discards anything below the threshold (0.50 by default). This happens before the LLM sees any context, so only genuinely relevant chunks are passed to GPT and shown as sources. The same `text-embedding-3-small` model used for indexing is reused here, so no additional embedding model is needed. Raise the threshold (e.g. `0.76`) to show fewer but more precise sources; lower it if the bot too often says "I don't have that information".
+
+**Why RAGAS for evaluation, and why only Faithfulness and Answer Relevancy?**
+RAGAS is the industry-standard framework for RAG evaluation and is reference-free for these two metrics — no hand-labelled ground truth is required. Faithfulness catches hallucination (answers not grounded in context) and Answer Relevancy catches off-topic responses, which are the two most actionable failure modes for this project. Context Precision and Context Recall (the other classic RAGAS metrics) require ground truth reference answers and are therefore out of scope. RAGAS 0.4.3 uses the project's existing `OPENAI_API_KEY` for its internal LLM-as-judge calls.
+
+**Why a separate `evaluation.py` module rather than inlining logic in the page?**
+`collect_results` and `score_results` are pure functions with no Streamlit dependency, making them independently testable with mocked chains. The Streamlit page handles only UI concerns (progress bar, error display, metric cards) and delegates all data collection and scoring to `evaluation.py`. This separation also means `evaluation.py` can be called from a script or a future CI pipeline without importing Streamlit. The `on_progress` callback on `collect_results` lets the page advance the progress bar per-question without breaking the function's purity.
+
+---
+
+## Problems & Fixes
+
+### 1. All answers returned "I don't have that information in the FAQ" (duplicate chunks)
+
+**Symptom:** Every question received the fallback response, even for topics clearly covered in the FAQ.
+
+**Root cause:** `python ingestion.py` was run twice. `Chroma.from_documents()` appends to an existing collection rather than replacing it. This doubled the chunk count from 164 to 328, and the resulting context noise caused GPT-3.5-turbo to consistently trigger the fallback.
+
+**Fix:** Delete `chroma_db/` and re-run `python ingestion.py` once. A warning was added to `vectorstore.create_vectorstore()` to alert if the directory is non-empty before ingestion, so the issue is visible in future runs.
+
+---
+
+### 2. Bot required exact question phrasing to answer correctly
+
+**Symptom:** Precise questions like *"What are my payment options?"* returned correct answers; casual equivalents like *"how can I pay?"* returned the fallback.
+
+**Investigation:** Diagnostic instrumentation at each pipeline layer revealed that retrieval was finding relevant chunks for both phrasings. The failure was entirely downstream. Testing the LLM in isolation showed it answered correctly with one chunk but refused with three or more chunks — even at only ~500 tokens, well within the context window.
+
+**Root cause:** The system prompt contained two flawed instructions:
+1. `"using only the context provided below"` — "below" referred to the system message, but the context is in the human message. With multiple chunks of mixed topics, the model could not locate a single chunk that directly matched the casual phrasing and triggered the fallback.
+2. `"say exactly: '...'"` — the word "exactly" made GPT-3.5-turbo treat the fallback as the default when any ambiguity was present, preventing synthesis across passages.
+
+**Fix:** Two targeted changes to `SYSTEM_PROMPT` in `chain.py`:
+- Replaced `"using only the context provided below"` with `"using only information from the provided Context section"` — correctly references the human-turn `Context:` label.
+- Added `"Synthesise across multiple passages if needed."` — explicitly permits multi-chunk reasoning.
+- Replaced `"say exactly:"` with `"say:"` — removes the hair-trigger "exactly" instruction.
+
+---
+
+### 3. `ModuleNotFoundError: No module named 'langchain.retrievers'`
+
+**Symptom:** App crashed on startup after adding `MultiQueryRetriever`.
+
+**Root cause:** In LangChain 1.2.12, the main `langchain` package exposes only `agents`, `chat_models`, `embeddings`, `messages`, `rate_limiters`, and `tools`. The `retrievers` submodule was moved to `langchain_classic`, a compatibility package bundled with this version.
+
+**Fix:** Changed the import from `langchain.retrievers.multi_query` to `langchain_classic.retrievers.multi_query`. The same applies to `EnsembleRetriever` (`langchain_classic.retrievers`).
+
+---
+
+### 4. Sources panel showed documents unrelated to the question
+
+**Symptom:** The chatbot answered correctly but the **Sources** expander listed FAQ pages with no apparent connection to the question asked.
+
+**Root cause:** `MultiQueryRetriever` generates several rephrased queries and pools all returned documents. Because each query retrieves up to `RETRIEVER_K` candidates, the combined set often contains loosely related chunks that the LLM did not actually use — but all of them were forwarded as sources.
+
+**Fix:** Added a `ContextualCompressionRetriever` wrapping the `MultiQueryRetriever`. It applies an `EmbeddingsFilter` that computes cosine similarity between each candidate chunk and the original query, dropping any chunk below a threshold (default `0.50`). Only the surviving chunks are passed to the LLM and shown as sources.
+
 ---
 
 ## Troubleshooting
@@ -354,3 +501,11 @@ GPT-3.5-turbo is significantly cheaper and faster for FAQ-style retrieval tasks 
 | `sqlite3` version error (Linux) | Upgrade SQLite3 or switch to FAISS by uninstalling `langchain-chroma` |
 | Port 8501 already in use | `streamlit run app.py --server.port 8502` |
 | `convert.py` fails on Linux | Install LibreOffice: `apt install libreoffice` |
+| `ModuleNotFoundError: No module named 'langchain.retrievers'` | Use `langchain_classic.retrievers` — see [Problems & Fixes](#3-modulenotfounderror-no-module-named-langchainretrievers) |
+| Bot always says "I don't have that information" | Run `python ingestion.py` only once; if `chroma_db/` already exists, delete it first |
+| Sources still show irrelevant documents | Raise `similarity_threshold` in `app.py` `load_chain()` (e.g. `0.70`) |
+| Bot says "I don't have that information" for valid questions after changing the threshold | Lower `similarity_threshold` (e.g. `0.40`) — the filter may be discarding relevant chunks |
+| Evaluation page not visible in sidebar | Confirm `pages/1_Evaluation.py` exists; restart `streamlit run app.py` |
+| RAGAS scoring fails with an API error | Check `OPENAI_API_KEY` is valid; RAGAS uses the same key for its LLM-as-judge calls |
+| Evaluation scores are all `NaN` | The chain returned empty context for all questions; check the vector store is built and `similarity_threshold` is not too high |
+| `ModuleNotFoundError: No module named 'ragas'` | Run `pip install -r requirements.txt` inside the virtual environment |

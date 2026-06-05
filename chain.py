@@ -13,9 +13,10 @@ logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
     "You are a helpful Zalando customer service assistant. "
-    "Answer the user's question using only the context provided below. "
-    "If the context does not contain enough information to answer, "
-    "say exactly: 'I don't have that information in the FAQ'."
+    "Answer the user's question using only information from the provided Context section. "
+    "Synthesise across multiple passages if needed. "
+    "If the context genuinely contains no relevant information, "
+    "say: 'I don't have that information in the FAQ'."
 )
 
 PROMPT_TEMPLATE = ChatPromptTemplate.from_messages(
