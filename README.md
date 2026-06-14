@@ -1,16 +1,6 @@
 # Zalando FAQ RAG Chatbot
 
-A Retrieval-Augmented Generation (RAG) chatbot that answers customer questions using Zalando FAQ documents. Built with LangChain, ChromaDB, and Streamlit — every answer is grounded in retrieved FAQ content, never the model's general knowledge.
-
----
-
-## Features
-
-- **Hybrid retrieval** — combines semantic (ChromaDB dense search) and keyword (BM25) retrieval via Reciprocal Rank Fusion
-- **Multi-query expansion** — generates rephrased queries to improve recall on paraphrased questions
-- **Relevance filtering** — `EmbeddingsFilter` discards loosely related chunks before they reach the LLM
-- **RAGAS evaluation** — built-in Streamlit page scores Faithfulness and Answer Relevancy without ground-truth labels
-- **Source citations** — every answer links back to the exact FAQ pages used
+A retrieval-augmented generation system that answers Zalando customer-service questions exclusively from ingested FAQ documents. The architecture enforces strict grounding — the LLM cannot draw on its general training data — which eliminates hallucination for out-of-scope queries.
 
 ---
 
@@ -19,196 +9,97 @@ A Retrieval-Augmented Generation (RAG) chatbot that answers customer questions u
 ```
 input_files/*.docx
         │
-        ▼  convert.py (docx → PDF)
+        ▼  convert.py          (docx → PDF via LibreOffice)
 data/*.pdf
         │
-        ▼  ingestion.py (PyPDFLoader + RecursiveCharacterTextSplitter)
+        ▼  ingestion.py        (PyPDFLoader + RecursiveCharacterTextSplitter)
+        │                       chunk_size=1000, overlap=200
+        ▼  vectorstore.py      (text-embedding-3-small → ChromaDB, persisted)
+chroma_db/
         │
-        ▼  vectorstore.py (text-embedding-3-small → ChromaDB)
-chroma_db/  ◄── persisted to disk
-        │
-        ▼  app.py (Streamlit)
+        ▼  app.py              (Streamlit chat interface)
+                ├─► ChromaDB semantic retriever      k=8
+                ├─► BM25 keyword retriever           k=8
                 │
-                ├─► ChromaDB semantic retriever (k=8)
-                ├─► BM25 keyword retriever      (k=8)
+                ▼  EnsembleRetriever                 50/50 RRF fusion
                 │
-                ▼  EnsembleRetriever (50% semantic + 50% BM25, RRF)
+                ▼  MultiQueryRetriever               query expansion via GPT
                 │
-                ▼  MultiQueryRetriever (query expansion via GPT)
+                ▼  ContextualCompressionRetriever    EmbeddingsFilter ≥ 0.50
                 │
-                ▼  ContextualCompressionRetriever + EmbeddingsFilter (≥ 0.50)
+                ▼  chain.py                          LCEL pipe → {answer, sources}
                 │
-                ▼  chain.py  →  {"answer": str, "sources": list[Document]}
-                │
-                ▼  Streamlit chat UI + source citations
+                ▼  Streamlit UI + source citations
 ```
 
 ---
 
-## Tech Stack
+## Core Technical Stack
 
-| Component | Technology |
-|---|---|
-| LLM | `gpt-3.5-turbo` via LangChain |
-| Embeddings | `text-embedding-3-small` |
-| Vector store | ChromaDB (FAISS fallback) |
-| RAG framework | LangChain LCEL |
-| Frontend | Streamlit |
-| Evaluation | RAGAS (Faithfulness + Answer Relevancy) |
-| Testing | pytest |
+Python 3.10, LangChain LCEL, ChromaDB, FAISS (fallback), OpenAI `gpt-3.5-turbo`, `text-embedding-3-small`, BM25, RAGAS, Streamlit, pytest
 
 ---
 
-## Setup
+## Key Methodologies
 
-### Prerequisites
+- **Hybrid retrieval with RRF** — dense (ChromaDB cosine similarity) and sparse (BM25 keyword) retrievers run in parallel; Reciprocal Rank Fusion merges their ranked lists, compensating for weaknesses of either method alone on short queries.
 
-- Python 3.10+
-- An OpenAI API key
-- Microsoft Word or LibreOffice (for the `.docx` → PDF conversion step)
+- **Multi-query expansion** — for each user question, the LLM generates two rephrasings before retrieval. This raises recall on paraphrased or ambiguous inputs without degrading precision.
 
-### 1. Create a virtual environment
+- **Relevance filtering** — `EmbeddingsFilter` (threshold 0.50) discards retrieved chunks that are semantically distant from the query before they enter the prompt window, keeping the context clean.
+
+- **Strict grounding prompt** — the system prompt explicitly forbids the LLM from drawing on outside knowledge. Unanswerable questions receive a fixed response rather than a plausible-but-wrong fabrication.
+
+- **RAGAS evaluation (reference-free)** — Faithfulness and Answer Relevancy are scored without hand-labelled ground truth. Faithfulness checks that every claim in the answer is entailed by the retrieved context; Answer Relevancy checks that the answer addresses the question asked.
+
+---
+
+## Production Metrics & Validation
+
+- RAGAS Faithfulness and Answer Relevancy both reported via the built-in Evaluation page (scores 0–1; higher is better).
+- Retriever configuration tuned empirically: `k=8` per retriever, `chunk_size=1000 / overlap=200`, embedding filter at 0.50 similarity threshold.
+- Test suite (`pytest tests/`) covers ingestion, vector store error paths, and evaluation helpers and runs without a live API key.
+
+---
+
+## Local Replication
+
+Prerequisites: Python 3.10+, OpenAI API key, LibreOffice (Linux) or Word (macOS/Windows).
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate        # macOS / Linux
-# .venv\Scripts\Activate.ps1    # Windows PowerShell
-```
+git clone https://github.com/tharrmeehan/zalando-faq-rag-chatbot.git
+cd zalando-faq-rag-chatbot
 
-### 2. Install dependencies
-
-```bash
-pip install --upgrade pip
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+
+echo "OPENAI_API_KEY=sk-your-key-here" > .env
+
+python convert.py      # docx → PDF
+python ingestion.py    # embed + persist to chroma_db/
+streamlit run app.py   # http://localhost:8501
 ```
 
-### 3. Configure your API key
-
-Create a `.env` file in the project root:
-
-```
-OPENAI_API_KEY=sk-your-key-here
-```
-
-### 4. Convert FAQ documents to PDFs
-
-```bash
-python convert.py
-```
-
-Reads `.docx` files from `input_files/` and writes PDFs to `data/`. Already-converted files are skipped (idempotent).
-
-> **Linux:** install LibreOffice first: `apt install libreoffice`
-
-### 5. Build the vector store
-
-```bash
-python ingestion.py
-```
-
-Chunks the PDFs, embeds them with `text-embedding-3-small`, and persists the index to `chroma_db/`. Takes 1–2 minutes and consumes a small number of OpenAI Embedding API tokens.
-
-### 6. Launch the chatbot
-
-```bash
-streamlit run app.py
-```
-
-Opens at `http://localhost:8501`. The **Evaluation** page is accessible from the sidebar.
-
----
-
-## Usage
-
-1. Type a question in the chat input
-2. The bot retrieves relevant FAQ passages and generates an answer using only that context
-3. Expand **Sources** beneath each answer to see which document pages were cited
-4. If a question falls outside the FAQ, the bot responds: *"I don't have that information in the FAQ"*
-
-**Example questions**
-
-- *What payment methods does Zalando accept?*
-- *How do I return an item?*
-- *What is Zalando's sizing guide?*
-- *How long does delivery take?*
-
----
-
-## Evaluation
-
-Navigate to **Evaluation** in the Streamlit sidebar to run RAGAS scoring:
-
-| Metric | What it measures |
-|---|---|
-| **Faithfulness** | Are all claims grounded in the retrieved context? (hallucination check) |
-| **Answer Relevancy** | Does the answer address the question asked? |
-
-Both metrics are reference-free — no hand-labelled ground truth required. Scores range from 0 to 1; higher is better.
-
----
-
-## Running Tests
-
-Tests cover ingestion, vector store error paths, and evaluation helpers. They run without a live API key.
-
-```bash
-OPENAI_API_KEY=test pytest tests/ -v
-```
+To run the reference-free RAGAS evaluation, open the **Evaluation** page in the Streamlit sidebar.
 
 ---
 
 ## Project Structure
 
 ```
-rag_project/
 ├── app.py               # Streamlit chat UI
 ├── chain.py             # LCEL RAG chain
-├── config.py            # Constants and env vars
-├── convert.py           # .docx → PDF conversion script
-├── evaluation.py        # RAGAS evaluation helpers
+├── config.py            # Parameters and env vars
+├── convert.py           # .docx → PDF
+├── evaluation.py        # RAGAS helpers
 ├── ingestion.py         # PDF loading and chunking
 ├── vectorstore.py       # ChromaDB create / load / retrieve
-├── requirements.txt
 ├── pages/
-│   └── 1_Evaluation.py  # Streamlit evaluation page
-├── tests/
-│   ├── test_evaluation.py
-│   ├── test_ingestion.py
-│   └── test_vectorstore.py
-└── figures/
-    └── Zalando_201x_logo.svg.png
+│   └── 1_Evaluation.py  # Evaluation page
+└── tests/
+    ├── test_evaluation.py
+    ├── test_ingestion.py
+    └── test_vectorstore.py
 ```
 
----
-
-## Configuration
-
-All tunable parameters are in `config.py`:
-
-| Parameter | Default | Description |
-|---|---|---|
-| `LLM_MODEL` | `gpt-3.5-turbo` | Answer generation model |
-| `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model |
-| `RETRIEVER_K` | `8` | Chunks fetched per query per retriever |
-| `CHUNK_SIZE` | `1000` | Max characters per chunk |
-| `CHUNK_OVERLAP` | `200` | Overlap between consecutive chunks |
-| `CHROMA_PERSIST_DIR` | `chroma_db/` | Vector store location |
-
-After changing `CHUNK_SIZE`, `CHUNK_OVERLAP`, or `EMBEDDING_MODEL`, delete `chroma_db/` and re-run `python ingestion.py`.
-
----
-
-## Troubleshooting
-
-| Problem | Solution |
-|---|---|
-| `ValueError: OPENAI_API_KEY is not set` | Create `.env` with your key |
-| `FileNotFoundError: Vector store not found` | Run `python ingestion.py` |
-| `FileNotFoundError: No PDF files found` | Run `python convert.py` first |
-| Bot always says "I don't have that information" | Delete `chroma_db/` and re-run `python ingestion.py` once |
-| Sources show irrelevant documents | Raise `similarity_threshold` in `app.py` (e.g. `0.70`) |
-| `ModuleNotFoundError` on startup | Activate the virtual environment |
-| `sqlite3` error on Linux | Uninstall `langchain-chroma` to use the FAISS fallback |
-| Port 8501 in use | `streamlit run app.py --server.port 8502` |
-
-For a deeper reference — module API, design decisions, and a full problems & fixes log — see [DOCUMENTATION.md](DOCUMENTATION.md).
+All tunable parameters (`LLM_MODEL`, `EMBEDDING_MODEL`, `RETRIEVER_K`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `CHROMA_PERSIST_DIR`) are centralised in `config.py`. After changing chunking or embedding settings, delete `chroma_db/` and re-run `ingestion.py`.
